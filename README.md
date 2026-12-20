@@ -2,6 +2,8 @@
 
 **An AI agent in your Chrome side panel that reads web pages and uses them for you, running on whichever AI model you choose.**
 
+An open-source alternative to Claude in Chrome and other AI browser agents, without being tied to one provider.
+
 Connect OpenAI, Gemini, Anthropic, Groq, Mistral, DeepSeek, xAI, OpenRouter, a model on your own laptop (Ollama, LM Studio, llama.cpp), or your company's internal AI endpoint. Then tell it what to do in plain English: *"fill in this form"*, *"compare the plans on this page"*, *"find the cancellation setting"*.
 
 It is free and open source (MIT), needs no account or server, collects nothing, and has no build step: load the folder into Chrome and it runs.
@@ -132,3 +134,5 @@ Issues and pull requests are welcome. Good first areas: file upload, saving chat
 ## License
 
 [MIT](LICENSE)
+
+Independent project, not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic.
