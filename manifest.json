@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "BYOM Browser Agent",
+  "description": "A browser agent in your side panel that runs on any AI model you connect: OpenAI-compatible APIs, local models, or your own endpoint.",
+  "version": "0.2.0",
+  "minimum_chrome_version": "121",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "scripting",
+    "tabs",
+    "activeTab",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_title": "Open BYOM Browser Agent"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "optional_permissions": [
+    "debugger"
+  ]
+}

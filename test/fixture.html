@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Agent test page</title>
+    <style>
+      .fancy { display: inline-block; padding: 4px 8px; border: 1px solid #888; border-radius: 6px; cursor: pointer; }
+      .cardlike { cursor: pointer; padding: 8px; border: 1px solid #ccc; width: 200px; }
+    </style>
+  </head>
+  <body>
+    <h1>Agent test page</h1>
+    <p>This page exists to test the agent. The secret word is <b>marmalade</b>.</p>
+    <form id="f">
+      <label for="name">Your name</label> <input id="name" />
+      <label for="colour">Colour</label>
+      <select id="colour"><option>Red</option><option>Green</option><option>Blue</option></select>
+      <input type="checkbox" id="sub" style="display: none" /><label for="sub" class="fancy">Subscribe to updates</label>
+      <input type="password" id="pw" aria-label="Password" value="hunter2" />
+      <button id="greet" type="button">Greet</button>
+    </form>
+    <div id="out">Nothing yet</div>
+    <form id="search" action="/fixture.html"><input name="q" aria-label="Search the site" /></form>
+    <div id="host"></div>
+    <div style="display: none">HIDDEN-TEXT <button>Hidden button</button></div>
+    <div class="cardlike" id="divbtn">Div button</div>
+    <div id="coverbox" style="position: relative; width: 260px; height: 60px; margin: 8px 0">
+      <button id="under" style="width: 240px; height: 50px">Buried button</button>
+      <div role="dialog" aria-label="Cookie consent" style="position: absolute; inset: 0; background: rgba(255, 255, 255, 0.92)">We use cookies <button id="cookie-ok">OK</button></div>
+    </div>
+    <button id="trusted">Trusted only</button>
+    <div id="menuhost" role="button" aria-label="Products menu" style="display: inline-block; padding: 6px; border: 1px solid #888">
+      Products
+      <div id="menu" style="display: none"><a href="#widgets">Widgets</a></div>
+    </div>
+    <button id="later">Reveal later</button>
+    <iframe id="xframe" title="Partner widget" style="width: 320px; height: 120px"></iframe>
+    <a href="/fixture.html?s=other">Another page</a>
+    <div style="height: 3000px"></div>
+    <p>Footer text far below</p>
+    <script>
+      // The greeting is built only from what the page's own event handlers saw,
+      // so it proves real input/change/click events fired (not just that .value was set).
+      const seen = { name: '', colour: 'Red' };
+      document.getElementById('name').addEventListener('input', (e) => (seen.name = e.target.value));
+      document.getElementById('colour').addEventListener('change', (e) => (seen.colour = e.target.value));
+      document.getElementById('greet').addEventListener('click', () => {
+        document.getElementById('out').textContent = `Hello, ${seen.name}! Colour: ${seen.colour}. Subscribed: ${document.getElementById('sub').checked ? 'yes' : 'no'}`;
+      });
+      document.getElementById('divbtn').addEventListener('click', (e) => (e.currentTarget.dataset.clicked = '1'));
+      // Only a real (trusted) click does anything: the kind of button some sites use to block bots.
+      document.getElementById('trusted').addEventListener('click', (e) => {
+        if (e.isTrusted) document.getElementById('out').textContent = 'Trusted click received';
+      });
+      // Opens only on a real mouse hover.
+      document.getElementById('menuhost').addEventListener('mouseenter', (e) => {
+        if (e.isTrusted) document.getElementById('menu').style.display = 'block';
+      });
+      // Content that shows up a while after the click, so the click itself looks like it did nothing.
+      document.getElementById('later').addEventListener('click', () =>
+        setTimeout(() => {
+          const b = document.createElement('button');
+          b.textContent = 'Revealed later';
+          document.body.insertBefore(b, document.getElementById('xframe'));
+        }, 1000),
+      );
+      // A frame from another origin (localhost vs 127.0.0.1), which the page itself cannot read into.
+      document.getElementById('xframe').src = `${location.protocol}//localhost:${location.port}/frame.html`;
+      const root = document.getElementById('host').attachShadow({ mode: 'closed' });
+      root.innerHTML = '<button>Shadow action</button>';
+    </script>
+  </body>
+</html>

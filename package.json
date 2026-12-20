@@ -1,0 +1,19 @@
+{
+  "name": "byom-browser-agent",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Chrome side-panel browser agent that runs on any model you connect. No build step, no dependencies.",
+  "scripts": {
+    "test": "node --test test/unit.test.mjs",
+    "test:e2e": "node test/e2e.mjs"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sidharth457/byom-browser-agent.git"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

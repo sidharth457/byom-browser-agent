@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>BYOM Browser Agent: Settings</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body class="options">
+    <div class="wrap">
+      <h1>BYOM Browser Agent</h1>
+      <p class="lede">Connect any model and it runs the agent in your side panel: a hosted API, a model on your own machine, or your own app's endpoint.</p>
+
+      <h2>Models <span id="saved" class="saved">Saved</span></h2>
+      <div id="connections"></div>
+      <div class="add">
+        <select id="preset" aria-label="Provider"></select>
+        <button id="add" class="primary">Add connection</button>
+      </div>
+
+      <h2>Behaviour</h2>
+      <div class="box">
+        <label class="line"><input type="radio" name="mode" value="risky" /> <span><b>Ask before risky actions</b> (recommended). Reading, ordinary clicks and typing run on their own. Submitting, sending, deleting, granting access and pressing Enter in a form wait for your OK.</span></label>
+        <label class="line"><input type="radio" name="mode" value="ask" /> <span><b>Ask before every action.</b> Every click, typed text and page load waits for your OK.</span></label>
+        <label class="line"><input type="radio" name="mode" value="auto" /> <span><b>Act without asking.</b> Use it on sites and tasks you trust.</span></label>
+        <p class="hint" style="margin: 4px 0 12px 24px">In every mode, payments and typing into password, one-time-code or card fields always wait for you.</p>
+        <label class="line"><input type="checkbox" id="realInput" /> <span><b>Real mouse and keyboard.</b> Uses Chrome's debugger so clicks, typing and key presses are indistinguishable from yours, and adds hovering. Needed on sites that ignore simulated input. Chrome shows a "started debugging this browser" bar while a task runs. Asks for the debugger permission the first time.</span></label>
+        <div class="grid" style="margin-top: 10px">
+          <label for="maxSteps">Steps per request</label>
+          <div class="field"><input id="maxSteps" type="number" min="1" max="200" style="max-width: 100px" /> <span class="hint" style="align-self: center">The agent pauses after this many model turns.</span></div>
+        </div>
+        <p class="hint" style="margin: 14px 0 6px">Your own instructions, added to every request (optional)</p>
+        <textarea id="custom" placeholder="e.g. Always answer in British English. My timezone is IST."></textarea>
+      </div>
+
+      <h2>Where your data goes</h2>
+      <div class="box hint">
+        API keys and settings are stored in this browser profile only (chrome.storage.local) and are sent only to the endpoint of the connection you use. When you ask the agent something, the content of the pages it reads, and screenshots if you enable them, is sent to that model. Chats are not saved after you close the panel. Nothing goes anywhere else.
+      </div>
+    </div>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

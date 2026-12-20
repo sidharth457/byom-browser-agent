@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+  <body>
+    <p>Inside the partner frame</p>
+    <button id="fb">Frame button</button>
+    <div id="fout"></div>
+    <script>
+      document.getElementById('fb').addEventListener('click', () => (document.getElementById('fout').textContent = 'frame clicked'));
+    </script>
+  </body>
+</html>

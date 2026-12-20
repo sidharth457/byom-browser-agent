@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>BYOM Browser Agent</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body class="panel">
+    <header>
+      <select id="connection" title="Which model to use" aria-label="Model"></select>
+      <select id="mode" title="How much to check with you before acting" aria-label="Permission mode">
+        <option value="risky">Ask if risky</option>
+        <option value="ask">Ask every step</option>
+        <option value="auto">Don't ask</option>
+      </select>
+      <button id="new" title="New chat" aria-label="New chat">＋</button>
+      <button id="settings" title="Settings" aria-label="Settings">⚙</button>
+    </header>
+    <main id="log" aria-live="polite"></main>
+    <footer>
+      <div id="where"></div>
+      <form id="composer">
+        <textarea id="input" rows="1" placeholder="Ask about this page, or tell me what to do…" aria-label="Message"></textarea>
+        <button id="send" class="primary" type="submit">Send</button>
+      </form>
+    </footer>
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>
