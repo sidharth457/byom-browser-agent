@@ -1,16 +1,18 @@
 # BYOM Browser Agent
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg) ![Chrome extension: Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-blue.svg)
+
 **An AI agent in your Chrome side panel that reads web pages and uses them for you, running on whichever AI model you choose.**
+
+![The agent, running a local llama3.1:8b model through Ollama, has filled in a catering request form and is asking for permission before sending it](docs/demo.png)
+
+*A real run, not a mock-up: `llama3.1:8b` running locally through Ollama fills in a demo form from one sentence, then stops and asks before it sends anything.*
 
 An open-source alternative to Claude in Chrome and other AI browser agents, without being tied to one provider.
 
 Connect OpenAI, Gemini, Anthropic, Groq, Mistral, DeepSeek, xAI, OpenRouter, a model on your own laptop (Ollama, LM Studio, llama.cpp), or your company's internal AI endpoint. Then tell it what to do in plain English: *"fill in this form"*, *"compare the plans on this page"*, *"find the cancellation setting"*.
 
 It is free and open source (MIT), needs no account or server, collects nothing, and has no build step: load the folder into Chrome and it runs.
-
-![The agent, running a local llama3.1:8b model through Ollama, has filled in a catering request form and is asking for permission before sending it](docs/demo.png)
-
-*A real run, not a mock-up: `llama3.1:8b` running locally through Ollama fills in a demo form from one sentence, then stops and asks before it sends anything.*
 
 ---
 
