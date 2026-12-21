@@ -284,11 +284,18 @@ $('input').addEventListener('keydown', (event) => {
   }
 });
 $('input').addEventListener('input', autosize);
+// A model on this machine starts reading the instructions while you type (see Agent.warm).
+const warm = () => {
+  if (!agent.running) agent.warm();
+};
+$('input').addEventListener('focus', warm);
+$('input').addEventListener('input', warm);
 $('new').addEventListener('click', newChat);
 $('settings').addEventListener('click', openSettings);
 $('connection').addEventListener('change', (event) => {
   state.activeId = event.target.value || null;
   setActive(state.activeId);
+  warm();
 });
 $('mode').addEventListener('change', (event) => {
   state.settings = { ...state.settings, mode: event.target.value };
@@ -299,6 +306,7 @@ chrome.storage.onChanged.addListener(async (_changes, area) => {
   if (area !== 'local') return;
   state = await loadState();
   renderHeader();
+  warm();
   if (log.querySelector('.empty')) {
     log.replaceChildren();
     renderEmpty();
@@ -315,3 +323,4 @@ renderHeader();
 renderEmpty();
 refreshWhere();
 $('input').focus();
+warm();

@@ -7,7 +7,8 @@ export function systemPrompt({ customInstructions = '', today = new Date().toDat
   const parts = [
     `You are a browser agent running in the side panel of the user's own Chrome browser. You help by reading and operating web pages for them with the tools provided. Today is ${today}.`,
     `# How to work
-- Observe, act, verify. You cannot see a page until you call read_page (or get_page_text for long articles). Element refs such as [12] come from read_page and stay valid until the page navigates. Lines starting with * are new since your last read.
+- Observe, act, verify. Your first message includes the page the user is on, and navigating includes the new page, so you rarely need read_page right away. Call read_page (or get_page_text for long articles) when you need a fresh look. Element refs such as [12] stay valid until the page navigates. Lines starting with * are new since your last read.
+- Be quick: every reply costs the user time. Fill a whole form with one fill_form call, not one type call per field. When you already know the refs for several steps, make all those tool calls in one reply; they run in order and stop early if one fails or the page navigates.
 - Every action reports its result: "navigated", "the page changed" (with what appeared), or "no visible change". Check it before your next step. If nothing changed, do not repeat the same action: read the page and try another way.
 - A failed action may still have partly happened. Look at the page before retrying, and never repeat a submit or send just because you are unsure whether it worked.
 - If a click is refused because something covers the element, deal with that first. For cookie or consent banners, prefer the option that rejects non-essential cookies, or close the banner.
@@ -26,21 +27,44 @@ export function systemPrompt({ customInstructions = '', today = new Date().toDat
 
 const STALE = '[Earlier page snapshot removed to save space. Call read_page again if you need the current page.]';
 
-/** Keep only the newest page snapshots in full; older ones are out of date anyway. */
+/**
+ * Keep only the newest page snapshots in full; older ones are out of date anyway. A snapshot is a
+ * whole read_page-style result, or the part of a message from `snapshotAt` on (the page attached to
+ * a user message or to a navigation).
+ */
 export function pruneSnapshots(messages, keep = 2) {
   let seen = 0;
   let images = 0;
   const out = messages.slice();
   for (let i = out.length - 1; i >= 0; i--) {
     const m = out[i];
-    if (m.role !== 'tool' || !SNAPSHOT_TOOLS.has(m.name)) continue;
+    const whole = m.role === 'tool' && SNAPSHOT_TOOLS.has(m.name);
+    const part = Number.isInteger(m.snapshotAt);
+    if (!whole && !part) continue;
     seen++;
     const keepImage = m.image && images++ < 1;
-    if (seen > keep) out[i] = { ...m, text: STALE, image: undefined };
+    if (seen > keep) out[i] = { ...m, text: whole ? STALE : `${m.text.slice(0, m.snapshotAt)}\n${STALE}`, image: undefined, snapshotAt: undefined };
     else if (m.image && !keepImage) out[i] = { ...m, image: undefined };
   }
   return out;
 }
+
+/** Characters of history allowed before old page snapshots are dropped. */
+export const HISTORY_BUDGET = { compact: 9000, normal: 40000 };
+
+/**
+ * Trim history only once it is big. Local servers (and OpenAI-style caches) reuse work for the part
+ * of a prompt that is unchanged since the last call, and every trim changes an earlier message, so
+ * trimming on every step would make the model reread most of the conversation each time.
+ */
+export function trimHistory(messages, compact = false) {
+  const size = messages.reduce((n, m) => n + String(m.text || '').length, 0);
+  if (size <= (compact ? HISTORY_BUDGET.compact : HISTORY_BUDGET.normal)) return messages.slice();
+  return pruneSnapshots(messages, 1);
+}
+
+/** Model servers running on this machine or the local network, where warming the prompt cache is free. */
+export const isLocal = (conn) => /^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test((conn && conn.baseUrl) || '');
 
 // --------------------------------------------------------------------------- loop guards
 
@@ -114,9 +138,47 @@ export class Agent {
 
   /** Start a task from a user message. */
   async send(text, images) {
-    const context = await this.browser.context().catch(() => '');
-    this.messages.push({ role: 'user', text: text + context, images: images && images.length ? images : undefined });
+    const conn = this.getConnection();
+    this.browser.compact = !!(conn && conn.compact);
+    let context = await this.browser.context().catch(() => '');
+    if (typeof context === 'string') context = { text: context };
+    const message = { role: 'user', text: text + (context.text || ''), images: images && images.length ? images : undefined };
+    if (Number.isInteger(context.snapshotAt)) message.snapshotAt = text.length + context.snapshotAt;
+    this.messages.push(message);
     return this.run();
+  }
+
+  /**
+   * Have a model running on this machine read the system prompt and tools now, while the user is
+   * still typing. Local servers keep the work for a prompt's unchanged start, so the first real step
+   * then begins almost at once instead of after a long reread (or a model load).
+   */
+  warmKey(conn, settings) {
+    return JSON.stringify([conn.id, conn.baseUrl, conn.model, conn.toolMode, conn.compact, conn.vision, settings.customInstructions, settings.realInput, new Date().toDateString()]);
+  }
+
+  async warm() {
+    const conn = this.getConnection();
+    if (!conn || !conn.model || this.running || this.warming || !isLocal(conn) || conn.warm === false) return false;
+    const settings = this.getSettings();
+    const key = this.warmKey(conn, settings);
+    if (this.warmedKey === key && Date.now() - this.warmedAt < 4 * 60 * 1000) return false; // Ollama unloads idle models after 5 minutes
+    this.warming = true;
+    try {
+      await this.chat(conn, {
+        system: systemPrompt({ customInstructions: settings.customInstructions, compact: !!conn.compact }),
+        messages: [{ role: 'user', text: 'Reply with OK.' }],
+        tools: toolsFor(conn, settings),
+        maxTokens: 1,
+      });
+      this.warmedKey = key;
+      this.warmedAt = Date.now();
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      this.warming = false;
+    }
   }
 
   /** Continue after an error or after the step limit, without a new user message. */
@@ -150,10 +212,11 @@ export class Agent {
     const settings = this.getSettings();
     // Anthropic models check that earlier turns are replayed unchanged, so history is only trimmed for other providers.
     const trim = conn && (conn.type !== 'anthropic' || conn.toolMode === 'text');
+    if (conn && isLocal(conn)) Object.assign(this, { warmedKey: this.warmKey(conn, settings), warmedAt: Date.now() }); // loaded, and its cache holds this prompt
     this.ui.status('thinking');
     const reply = await this.chat(conn, {
       system: systemPrompt({ customInstructions: settings.customInstructions, compact: !!(conn && conn.compact) }),
-      messages: trim ? pruneSnapshots(this.messages, conn.compact ? 1 : 2) : this.messages,
+      messages: trim ? trimHistory(this.messages, !!conn.compact) : this.messages,
       tools,
       signal,
       onText: this.ui.stream ? (text) => this.ui.stream(text) : undefined,
@@ -178,17 +241,29 @@ export class Agent {
 
       const known = new Set(tools.map((t) => t.name));
       let stopWhy = null;
+      // After a failed action or a navigation, later actions in the same batch are skipped (reads still run):
+      // a half-filled form must not be submitted, and refs from before a navigation are stale.
+      let skipWhy = null;
       for (const call of reply.toolCalls) {
         let result;
         if (signal.aborted) result = { text: 'Stopped by the user before this ran.', isError: true };
         else if (stopWhy) result = { text: 'Not run: the run was stopped before this action.', isError: true };
+        else if (skipWhy && MUTATING.has(call.name)) result = { text: `Not run: ${skipWhy} Check the page, then send this again if it is still needed.`, isError: true, skipped: true };
         else {
           result = await this.runTool(call, known, settings, signal);
           const verdict = this.guard.record(call, result);
           if (verdict.nudge) result = { ...result, text: `${result.text}\n${verdict.nudge}` };
           if (verdict.stop) stopWhy = verdict.stop;
+          if (result.isError && MUTATING.has(call.name)) skipWhy = 'the action before it failed.';
+          else if (result.effect === 'navigated') skipWhy = 'the action before it opened a different page, so its refs may be out of date.';
         }
-        this.messages.push({ role: 'tool', toolCallId: call.id, name: call.name, text: result.text, image: result.image, isError: !!result.isError });
+        if (result.skipped) {
+          this.ui.toolStart({ id: call.id, name: call.name, label: await this.browser.describe(call.name, call.args || {}).catch(() => call.name) });
+          this.ui.toolEnd({ id: call.id, ok: false, text: result.text });
+        }
+        const message = { role: 'tool', toolCallId: call.id, name: call.name, text: result.text, image: result.image, isError: !!result.isError };
+        if (Number.isInteger(result.snapshotAt)) message.snapshotAt = result.snapshotAt;
+        this.messages.push(message);
       }
       if (signal.aborted) return { reason: 'stopped' };
       if (stopWhy) return this.wrapUp(signal, `Stopped because ${stopWhy}`, `Stopped: ${stopWhy}`, 'guard');

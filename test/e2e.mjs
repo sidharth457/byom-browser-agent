@@ -302,8 +302,8 @@ async function main() {
     assert.match(factsA.results[7].text, /Clicked \[\d+\] button "Greet"\.\nResult: the page changed\./);
     assert.match(fullRead, /^<<<page-content \w+>>>$/m, 'page content is fenced');
     assert.match(factsA.results[3].text, /Selected "Green"/);
-    assert.match(factsA.results[1].text, /Earlier page snapshot removed/, 'by the end, the first snapshot has been trimmed from what is sent');
-    check('viewport-only reads and action results are accurate, and stale snapshots are trimmed');
+    assert.equal(factsA.results[1].text, fullRead, 'a short history is sent unchanged, so a local model can reuse its cache');
+    check('viewport-only reads and action results are accurate, and short histories are not trimmed');
 
     assert.equal(a[0].headers.authorization, 'Bearer test-key');
     assert.equal(a[0].headers['x-from'], 'e2e');

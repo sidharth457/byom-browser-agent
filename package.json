@@ -1,6 +1,6 @@
 {
   "name": "byom-browser-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Chrome side-panel browser agent that runs on any model you connect. No build step, no dependencies.",

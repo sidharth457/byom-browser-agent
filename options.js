@@ -198,6 +198,7 @@ function renderSettings() {
   const mode = ['ask', 'risky', 'auto'].includes(state.settings.mode) ? state.settings.mode : 'risky';
   for (const radio of document.querySelectorAll('input[name=mode]')) radio.checked = radio.value === mode;
   $('realInput').checked = !!state.settings.realInput;
+  $('pageContext').checked = state.settings.pageContext !== false;
   $('maxSteps').value = state.settings.maxSteps;
   $('custom').value = state.settings.customInstructions || '';
 }
@@ -220,6 +221,7 @@ $('realInput').addEventListener('change', async (e) => {
   }
   updateSettings({ realInput: e.target.checked });
 });
+$('pageContext').addEventListener('change', (e) => updateSettings({ pageContext: e.target.checked }));
 $('maxSteps').addEventListener('change', (e) => updateSettings({ maxSteps: Math.min(200, Math.max(1, Number(e.target.value) || 30)) }));
 $('custom').addEventListener('change', (e) => updateSettings({ customInstructions: e.target.value }));
 

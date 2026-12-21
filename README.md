@@ -41,12 +41,33 @@ It is free and open source (MIT), needs no account or server, collects nothing, 
 ## What it can do
 
 - **Read the page:** text, links, buttons, form fields, dialogs, content inside shadow DOM and embedded frames (including payment and widget iframes from other sites).
-- **Act on the page:** click, type, choose dropdown options, press keys, scroll, hover, navigate, go back, open and switch tabs, search the page, and wait for something to appear.
+- **Act on the page:** click, type, fill a whole form in one step, choose dropdown options, press keys, scroll, hover, navigate, go back, open and switch tabs, search the page, and wait for something to appear.
 - **See the page:** takes screenshots when you connect a vision model.
 - **Know whether an action worked:** after every click or keystroke it reports whether the page went to a new address, changed (and what appeared), or didn't change at all. This stops weaker models from claiming success when nothing happened.
 - **Avoid cookie banners and pop-ups:** a click on something covered by a banner or dialog is refused, and the model is told what's in the way.
 - **Recover from dynamic pages:** if the site redraws a button, the agent finds it again by its role and name.
 - **Stream its replies** as the model writes them, and list every step it takes. Click a step to see exactly what it saw.
+
+## Built for speed
+
+An agent spends most of its time waiting for the model, once per step. So the extension is designed to need fewer steps:
+
+- **The page comes with your message.** The model can act in its very first reply instead of spending a step asking to read the page.
+- **Whole forms in one step.** `fill_form` fills text fields, dropdowns and checkboxes in a single call, then tells the model which button submits the form.
+- **Several actions per reply.** Models can batch steps. A batch stops at the first failed action or page change, so a half-filled form is never submitted.
+- **No extra step after a page change.** Opening a page returns its contents directly.
+- **Local models start warm.** While you type, a model on your machine reads the agent's instructions in advance, so your first step doesn't wait for that. History is only trimmed once it gets long, so the model can reuse its cache between steps.
+- **Pages count as loaded once they're usable,** without waiting for the last ad or image.
+
+Measured on a MacBook Air (Apple M4, 16 GB) running `llama3.1:8b` in Ollama, filling in and sending a five-field form (repeated runs of each version; the time is the median of the runs that finished):
+
+| | v0.2 | v0.3 |
+| --- | --- | --- |
+| Median time | 30.1 s | 17.9 s |
+| Model calls per task | 9 | 3 to 5 |
+| Runs that finished the task | 7 of 9 | 8 of 8 |
+
+**For the fastest setup:** the model's own speed matters most. For everyday tasks, a fast hosted model (a provider built for fast inference, such as Groq, or the smaller "flash" or "mini" tier of a big provider) answers each step far quicker than a large model on a laptop. Locally, keep the model loaded between tasks (`OLLAMA_KEEP_ALIVE=1h`) and leave enough free memory: if the computer starts swapping, every step slows down.
 
 ## Safety, built in
 
@@ -94,6 +115,7 @@ Some sites ignore simulated clicks. Turn on **Settings → Real mouse and keyboa
 
 - API keys and settings stay in your browser profile (`chrome.storage.local`, not encrypted) and are sent only to the model you're using.
 - Page text, and screenshots if you enable them, go only to the model you chose. With a local model, that's your own machine.
+- By default, the page you're on is sent with each message, because that saves a step. Turn it off in **Settings → Send the current page with each message** if you often ask about other things.
 - Chats aren't saved after the panel closes. There's no analytics, no telemetry and no backend.
 
 ## Limits

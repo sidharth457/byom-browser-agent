@@ -15,6 +15,20 @@ export function normalizeUrl(input) {
   return parsed.href;
 }
 
+/** Same page, ignoring a trailing slash and the #fragment. */
+export function samePage(a, b) {
+  const norm = (u) => {
+    try {
+      const p = new URL(u);
+      p.hash = '';
+      return p.href.replace(/\/$/, '');
+    } catch (_) {
+      return String(u || '');
+    }
+  };
+  return !!a && norm(a) === norm(b);
+}
+
 const REF_TOOLS = new Set(['click', 'type', 'select_option', 'scroll', 'hover']);
 
 /** Be forgiving about how a model spells its arguments: ref "[12]", "12", or a differently named key. */
@@ -26,6 +40,26 @@ export function normalizeArgs(name, args) {
       const digits = /\d+/.exec(String(given));
       out.ref = digits ? Number(digits[0]) : undefined;
     }
+  }
+  if (name === 'fill_form') {
+    let fields = out.fields ?? out.values ?? out.inputs ?? out.form;
+    if (typeof fields === 'string') {
+      try {
+        fields = JSON.parse(fields);
+      } catch (_) {
+        fields = [];
+      }
+    }
+    // Also accept {"12": "Ada", "13": "ada@example.com"}.
+    if (fields && typeof fields === 'object' && !Array.isArray(fields)) fields = Object.entries(fields).map(([ref, value]) => ({ ref, value }));
+    // Also accept [[12, "Ada"], [13, "ada@example.com"]].
+    if (Array.isArray(fields)) fields = fields.map((f) => (Array.isArray(f) && f.length === 2 ? { ref: f[0], value: f[1] } : f));
+    out.fields = (Array.isArray(fields) ? fields : []).filter((f) => f && typeof f === 'object').map((f) => {
+      const given = f.ref ?? f.selector ?? f.element ?? f.element_ref ?? f.id ?? f.index;
+      const digits = given === undefined || given === null ? null : /\d+/.exec(String(given));
+      const value = f.value ?? f.text ?? f.option ?? f.checked ?? '';
+      return { ref: digits ? Number(digits[0]) : undefined, value: String(value) };
+    });
   }
   if (name === 'switch_tab' && out.tab_id === undefined) out.tab_id = out.id ?? out.tab;
   if (name === 'find' && out.query === undefined) out.query = out.text ?? out.q ?? out.search;
@@ -143,6 +177,9 @@ async function shrink(dataUrl, maxWidth = 1280) {
   }
 }
 
+// Commands that fill in fields: "no visible change" is normal for them, not a hint that they failed.
+const INPUT_COMMANDS = new Set(['type', 'select', 'fill']);
+
 const FRAME_LIMIT = 4; // embedded cross-site frames read per page
 const FRAME_CHARS = 3000;
 
@@ -184,8 +221,17 @@ export class Browser {
   /** A line of context added to each user message so the model knows where it is. */
   async context() {
     const tab = await this.attach();
-    if (!tab) return '';
-    return `\n\n<browser_context>\nCurrent tab: ${JSON.stringify(clip(tab.title || '', 120))} at ${clip(tab.url || '', 300)}\n</browser_context>`;
+    if (!tab) return { text: '' };
+    const head = `\n\n<browser_context>\nCurrent tab: ${JSON.stringify(clip(tab.title || '', 120))} at ${clip(tab.url || '', 300)}`;
+    // Hand the model the page up front: it saves the read_page round trip almost every task starts with.
+    if (scriptable(tab.url) && this.getSettings().pageContext !== false && tab.status === 'complete') {
+      const read = await this.readPage({ max_chars: this.compact ? 4000 : 10000 }).catch(() => null);
+      if (read && !read.isError) {
+        const text = head + '\n</browser_context>';
+        return { text: `${text}\n\nThe current page, read just now (no need to call read_page before acting on it):\n${read.text}`, snapshotAt: text.length };
+      }
+    }
+    return { text: head + '\n</browser_context>' };
   }
 
   async site() {
@@ -240,10 +286,14 @@ export class Browser {
     return this.page(command, args, Number.isInteger(args.ref) ? this.frameOf(tab.id, args.ref) : 0);
   }
 
-  async waitForLoad(timeout = 15000) {
-    const deadline = Date.now() + timeout;
-    await sleep(250);
-    while (Date.now() < deadline) {
+  /**
+   * Wait for a page to load. "complete" also waits for every image, ad and tracker, so once the
+   * page has been loading for `soft` ms, a parsed, usable document is good enough.
+   */
+  async waitForLoad(timeout = 15000, soft = 2000) {
+    const start = Date.now();
+    await sleep(100);
+    while (Date.now() - start < timeout) {
       let tab;
       try {
         tab = await chrome.tabs.get(this.tabId);
@@ -251,7 +301,11 @@ export class Browser {
         return;
       }
       if (tab.status === 'complete') return;
-      await sleep(150);
+      if (Date.now() - start > soft && scriptable(tab.url)) {
+        const ready = await Promise.race([this.page('ready').catch(() => null), sleep(500).then(() => null)]);
+        if (ready && ready.ok && ready.state !== 'loading') return;
+      }
+      await sleep(100);
     }
   }
 
@@ -368,18 +422,20 @@ export class Browser {
     const after = await this.page('settle', { quiet: 80, cap: loading ? 3000 : 800 }, frameId);
     tab = await chrome.tabs.get(before.id).catch(() => tab);
 
+    let snapshotAt;
     if (!after.ok || !start.ok || after.docId !== start.docId || after.url !== start.url) {
       effect = 'navigated';
-      text += `\nResult: navigated to ${JSON.stringify(clip(tab.title || '', 100))} at ${clip(tab.url || '', 200)}. Call read_page to see it.`;
+      text += `\nResult: navigated to ${JSON.stringify(clip(tab.title || '', 100))} at ${clip(tab.url || '', 200)}.`;
+      ({ text, snapshotAt } = await this.withPage(text));
     } else if (after.dom > start.dom) {
       effect = 'changed';
       const added = await this.page('changes', {}, frameId);
       const shown = added.ok && added.text ? added.text : '';
       text += shown ? `\nResult: the page changed. New on the page:\n${wrapPage(shown, this.markerId())}` : '\nResult: the page changed.';
-    } else if (command !== 'type' && command !== 'select' && after.events > start.events) {
+    } else if (!INPUT_COMMANDS.has(command) && after.events > start.events) {
       effect = 'changed';
       text += '\nResult: the page changed.';
-    } else if (command !== 'type' && command !== 'select') {
+    } else if (!INPUT_COMMANDS.has(command)) {
       text += '\nResult: no visible change. If you expected something to happen, read the page before trying again.';
     }
 
@@ -388,12 +444,61 @@ export class Browser {
       effect = 'navigated';
       text += `\nA new tab opened: [${t.id}] ${clip(t.pendingUrl || t.url || '', 160)}. Use switch_tab to work in it.`;
     }
-    return { text, effect };
+    return { text, effect, snapshotAt };
+  }
+
+  /** Append a fresh read of the page to a result, so the model does not spend a round trip asking for it. */
+  async withPage(text) {
+    const read = await this.readPage({ max_chars: this.compact ? 4000 : 10000 }).catch(() => null);
+    if (!read || read.isError) return { text: text + ' Call read_page to see it.' };
+    return { text: `${text}\nThe new page, read just now:\n${read.text}`, snapshotAt: text.length };
+  }
+
+  /** fill_form: every field in one step, then one wait for the page to settle. */
+  async fill(args) {
+    const real = this.realInputOn();
+    const done = [];
+    const failed = [];
+    for (const f of args.fields) {
+      if (!Number.isInteger(f.ref)) {
+        failed.push(`a field without a valid ref (${JSON.stringify(clip(f.value, 30))})`);
+        continue;
+      }
+      const el = await this.onRef('describe', { ref: f.ref });
+      if (!el.ok) {
+        failed.push(`[${f.ref}]: ${el.error}`);
+        continue;
+      }
+      let r;
+      if (el.kind === 'select') r = await this.onRef('select', { ref: f.ref, value: f.value });
+      else if (el.checked !== null && el.checked !== undefined) {
+        const want = !/^\s*(false|no|off|0|unchecked|uncheck|unselected)\s*$/i.test(f.value);
+        if (el.checked === want) r = { ok: true, message: `${el.description} was already ${want ? 'checked' : 'unchecked'}.` };
+        else if (el.kind === 'radio' && !want) r = { ok: false, error: `${el.description} is a radio button: check another option instead.` };
+        else r = real ? await this.realClick({ ref: f.ref }) : await this.onRef('click', { ref: f.ref });
+      } else r = real ? await this.realType({ ref: f.ref, text: f.value }) : await this.onRef('type', { ref: f.ref, text: f.value });
+      if (r.ok) done.push(r.message);
+      else failed.push(`[${f.ref}]: ${r.error}`);
+    }
+    if (!done.length) return { ok: false, error: failed.length ? `Nothing was filled. ${failed.join(' ')}` : 'fill_form needs "fields": a list of {"ref": 12, "value": "text"}.' };
+    let message = done.join('\n') + (failed.length ? `\nNot filled: ${failed.join(' ')}` : '');
+    const last = args.fields.filter((f) => Number.isInteger(f.ref)).pop();
+    const submit = last ? await this.onRef('submitter', { ref: last.ref }) : null;
+    if (submit && submit.ok) message += `\nThe form has not been sent. Its submit button is ${submit.line}: click it if the task is to send the form.`;
+    return { ok: true, message };
   }
 
   /** Whether an action needs the user's OK in "ask for risky actions" mode, and why. */
   async risk(name, args) {
     args = normalizeArgs(name, args);
+    if (name === 'fill_form') {
+      for (const f of args.fields) {
+        if (!Number.isInteger(f.ref)) continue;
+        const r = await this.onRef('describe', { ref: f.ref });
+        if (r.ok && r.sensitive) return { level: 'user', reason: 'it types into a password, one-time code or card field' };
+      }
+      return null;
+    }
     let element = null;
     if (Number.isInteger(args.ref) && (name === 'click' || name === 'type')) {
       const r = await this.onRef('describe', { ref: args.ref });
@@ -425,6 +530,16 @@ export class Browser {
       }
       case 'select_option':
         return `Choose ${JSON.stringify(clip(args.value ?? '', 50))} in ${(await element()).description}`;
+      case 'fill_form': {
+        const parts = [];
+        for (const f of args.fields.slice(0, 12)) {
+          const r = Number.isInteger(f.ref) ? await this.onRef('describe', { ref: f.ref }) : { ok: false };
+          const name = r.ok ? r.description : `element [${f.ref}]`;
+          parts.push(`${name} = ${r.ok && r.sensitive ? '•••' : JSON.stringify(clip(f.value, 40))}`);
+        }
+        const more = args.fields.length > 12 ? `, and ${args.fields.length - 12} more` : '';
+        return `Fill ${args.fields.length} field${args.fields.length === 1 ? '' : 's'}: ${parts.join(', ')}${more}`;
+      }
       case 'press_key':
         return `Press ${args.key}`;
       case 'scroll':
@@ -450,7 +565,7 @@ export class Browser {
 
   /** read_page: the main page, plus any embedded frames from other sites that it could not read itself. */
   async readPage(args) {
-    const r = await this.page('read', { filter: args.filter, viewport_only: args.viewport_only, max_chars: this.compact ? 6000 : 14000 });
+    const r = await this.page('read', { filter: args.filter, viewport_only: args.viewport_only, max_chars: args.max_chars || (this.compact ? 6000 : 14000) });
     if (!r.ok) return { text: r.error, isError: true };
     const head = [`Page: ${JSON.stringify(clip(r.title || '', 120))}`, `URL: ${clip(r.url, 300)}`];
     if (r.scroll.max > 0) head.push(`Scroll: ${r.scroll.y} of ${r.scroll.max}px (one screen is ${r.scroll.viewport}px)`);
@@ -509,6 +624,8 @@ export class Browser {
         return this.act('type', { ref: args.ref, text: args.text, clear: args.clear, press_enter: args.press_enter }, real ? () => this.realType(args) : null);
       case 'select_option':
         return this.act('select', { ref: args.ref, value: args.value });
+      case 'fill_form':
+        return this.act('fill', {}, () => this.fill(args));
       case 'press_key':
         if (real) {
           return this.act('key', { key: args.key }, async () => {
@@ -524,10 +641,12 @@ export class Browser {
       case 'navigate': {
         const url = normalizeUrl(args.url);
         const tab = await this.tab();
+        // Small models often "go to" the page they are already on; a reload would only throw away their refs.
+        if (tab.status === 'complete' && samePage(tab.url, url)) return { text: `Already on ${clip(url, 200)}, so it was not reloaded. Refs from the page you were given are still valid: act on them.` };
         await chrome.tabs.update(tab.id, { url });
         await this.waitForLoad();
         const now = await chrome.tabs.get(tab.id);
-        return { text: `Loaded ${JSON.stringify(clip(now.title || '', 100))} at ${clip(now.url, 200)}`, effect: 'navigated' };
+        return { ...(await this.withPage(`Loaded ${JSON.stringify(clip(now.title || '', 100))} at ${clip(now.url, 200)}.`)), effect: 'navigated' };
       }
       case 'go_back': {
         const tab = await this.tab();
@@ -538,14 +657,14 @@ export class Browser {
         }
         await this.waitForLoad();
         const now = await chrome.tabs.get(tab.id);
-        return { text: `Went back to ${JSON.stringify(clip(now.title || '', 100))} at ${clip(now.url, 200)}`, effect: 'navigated' };
+        return { ...(await this.withPage(`Went back to ${JSON.stringify(clip(now.title || '', 100))} at ${clip(now.url, 200)}.`)), effect: 'navigated' };
       }
       case 'open_tab': {
         const tab = await chrome.tabs.create({ url: normalizeUrl(args.url), active: true });
         this.tabId = tab.id;
         await this.waitForLoad();
         const now = await chrome.tabs.get(tab.id);
-        return { text: `Opened tab [${now.id}]: ${JSON.stringify(clip(now.title || '', 100))} at ${clip(now.url, 200)}. You are now working in this tab.`, effect: 'navigated' };
+        return { ...(await this.withPage(`Opened tab [${now.id}]: ${JSON.stringify(clip(now.title || '', 100))} at ${clip(now.url, 200)}. You are now working in this tab.`)), effect: 'navigated' };
       }
       case 'list_tabs': {
         const current = await this.tab();
@@ -560,7 +679,8 @@ export class Browser {
           return { text: `There is no tab with id ${args.tab_id}. Call list_tabs to see the open tabs.`, isError: true };
         }
         this.tabId = tab.id;
-        return { text: `Now working in tab [${tab.id}]: ${JSON.stringify(clip(tab.title || '', 100))} at ${clip(tab.url || '', 200)}`, effect: 'navigated' };
+        const switched = `Now working in tab [${tab.id}]: ${JSON.stringify(clip(tab.title || '', 100))} at ${clip(tab.url || '', 200)}.`;
+        return { ...(scriptable(tab.url) ? await this.withPage(switched) : { text: switched }), effect: 'navigated' };
       }
       case 'wait': {
         if (args.text) {

@@ -49,6 +49,26 @@ export const TOOLS = [
     },
   },
   {
+    name: 'fill_form',
+    description:
+      'Fill several form fields in one step: text fields, text areas, dropdowns, checkboxes and radio buttons. Much faster than one type call per field. It does not submit: click the submit button afterwards. For a checkbox or radio button, value "true" checks it and "false" unchecks it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        fields: {
+          type: 'array',
+          description: 'The fields to fill, in order.',
+          items: {
+            type: 'object',
+            properties: { ref: { type: 'integer', description: 'Element ref from read_page.' }, value: { type: 'string', description: 'Text to enter, option to choose, or "true"/"false" for a checkbox.' } },
+            required: ['ref', 'value'],
+          },
+        },
+      },
+      required: ['fields'],
+    },
+  },
+  {
     name: 'select_option',
     description: 'Choose an option in a native dropdown (a "select" element) by its visible label or value.',
     parameters: { type: 'object', properties: { ref, value: { type: 'string', description: 'The option label or value to choose.' } }, required: ['ref', 'value'] },
@@ -106,7 +126,7 @@ export const TOOLS = [
 ];
 
 // Tools that change a page or where the browser is. In "ask first" mode each one needs the user's OK.
-export const MUTATING = new Set(['click', 'type', 'select_option', 'press_key', 'navigate', 'go_back', 'open_tab']);
+export const MUTATING = new Set(['click', 'type', 'fill_form', 'select_option', 'press_key', 'navigate', 'go_back', 'open_tab']);
 
 // Tool results that are large and go stale as soon as the page changes.
 export const SNAPSHOT_TOOLS = new Set(['read_page', 'get_page_text', 'find', 'screenshot']);

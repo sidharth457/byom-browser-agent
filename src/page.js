@@ -828,6 +828,8 @@ function pageCommand(command, args) {
     return {
       ok: true,
       description: name ? `${what} ${quote(name)}` : `${what} [${args.ref}]`,
+      kind: k,
+      checked: el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio') ? el.checked : el.hasAttribute('aria-checked') ? el.getAttribute('aria-checked') === 'true' : null,
       sensitive: isSecret(el),
       submits,
       form: submits ? clip(clean(form.getAttribute('aria-label') || form.getAttribute('name') || form.id || ''), 60) : '',
@@ -856,6 +858,15 @@ function pageCommand(command, args) {
         return doDescribe();
       case 'probe':
         return startWatch();
+      case 'ready':
+        return { ok: true, state: document.readyState };
+      case 'submitter': {
+        // The button that submits the form a field belongs to, so fill_form can say what to click next.
+        const el = elFor(args.ref);
+        const form = el && (el.form || el.closest('form'));
+        const button = form && Array.from(form.elements).find((f) => !f.disabled && ((f.tagName === 'BUTTON' && (f.getAttribute('type') || 'submit').toLowerCase() === 'submit') || (f.tagName === 'INPUT' && (f.type === 'submit' || f.type === 'image'))));
+        return button ? { ok: true, line: describe(button, null, true) } : { ok: false };
+      }
       case 'settle':
         return settle();
       case 'changes':

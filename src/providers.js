@@ -243,11 +243,12 @@ export function openAIStreamCollector(onText) {
   };
 }
 
-async function openaiChat(conn, system, messages, tools, signal, onText) {
+async function openaiChat(conn, system, messages, tools, signal, onText, maxTokens) {
   const headers = { 'content-type': 'application/json', ...extraHeaders(conn) };
   if (conn.apiKey) headers.authorization = 'Bearer ' + conn.apiKey;
   const stream = !!onText && conn.stream !== false;
   const body = { model: conn.model, messages: toOpenAI(system, messages, conn), stream };
+  if (maxTokens) body.max_tokens = maxTokens;
   if (tools.length) body.tools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
   const data = await http(trimUrl(conn.baseUrl) + '/chat/completions', { headers, body, signal, stream });
   if (!data.sse) return fromOpenAI(data, conn);
@@ -388,10 +389,10 @@ export function anthropicStreamCollector(onText) {
   };
 }
 
-async function anthropicChat(conn, system, messages, tools, signal, onText) {
+async function anthropicChat(conn, system, messages, tools, signal, onText, maxTokens) {
   // No sampling or thinking parameters: current models reject several of them, and the defaults are right here.
   const stream = !!onText && conn.stream !== false;
-  const body = { model: conn.model, max_tokens: stream ? 32000 : 16000, messages: toAnthropic(messages, conn) };
+  const body = { model: conn.model, max_tokens: maxTokens || (stream ? 32000 : 16000), messages: toAnthropic(messages, conn) };
   if (system) body.system = system;
   if (tools.length) body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
   if (stream) body.stream = true;
@@ -420,9 +421,9 @@ export function textToolInstructions(tools) {
     .join('\n');
   return [
     '# Tools',
-    'You can use the tools below. To use one, end your message with exactly one block in this form and nothing after it:',
+    'You can use the tools below. To use one, end your message with a block in this form:',
     '<tool_call>{"name": "tool_name", "arguments": {"param": "value"}}</tool_call>',
-    'Use one tool per message. You will receive the result in the next message inside <tool_result> tags. When you are finished, reply normally with no tool_call block.',
+    'You may write several blocks in a row when you already know every ref they need; they run in order. You will receive the results in the next message inside <tool_result> tags. When you are finished, reply normally with no tool_call block.',
     '',
     list,
   ].join('\n');
@@ -451,6 +452,53 @@ function jsonAt(text, start) {
   return null;
 }
 
+const looseObject = (s) => {
+  try {
+    const v = JSON.parse(s);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch (_) {
+    const found = jsonAt(s, 0);
+    return found && typeof found.value === 'object' ? found.value : null;
+  }
+};
+
+/** Parse a tool call's JSON, repairing the commonest small-model slip: a list written as a string with its quotes unescaped. */
+export function parseLooseJSON(raw) {
+  const text = String(raw || '').trim();
+  return looseObject(text) || looseObject(text.replace(/:\s*"(\[)/g, ':$1').replace(/(\])"(\s*[,}])/g, '$1$2'));
+}
+
+/** Every tool call block in a reply, in order, for models that batch several steps. */
+export function parseTextToolCalls(text, toolNames) {
+  const source = stripThinking(text);
+  const known = new Set(toolNames || []);
+  const named = [...known].filter((n) => /^[a-z_][a-z0-9_]*$/i.test(n)).join('|');
+  const tag = new RegExp(`<tool_call>|<\\|tool_call\\|?>|<functioncall>${named ? `|<(?:${named})>(?=\\s*\\{)` : ''}`, 'gi');
+  const calls = [];
+  let first = -1;
+  for (const m of source.matchAll(tag)) {
+    const brace = source.indexOf('{', m.index);
+    if (brace === -1) continue;
+    const close = source.slice(brace).search(/<\/?(tool_call|functioncall)>|<\|tool_call|<\/[a-z_][a-z0-9_]*>/i);
+    const raw = close === -1 ? source.slice(brace) : source.slice(brace, brace + close);
+    const own = /^<(tool_call|functioncall)>$/i.test(m[0]) ? null : /^<([a-z_][a-z0-9_]*)>$/i.exec(m[0]); // <click>{…}: the tag names the tool
+    let value = parseLooseJSON(raw);
+    if (value && own && !value.name) value = { name: own[1], arguments: value };
+    const call = value && parseTextToolCall(`<tool_call>${JSON.stringify(value)}</tool_call>`, [...known]).call;
+    if (call) calls.push(call);
+    else {
+      // Unreadable, but clearly meant as a call: answer it with an error so the model can resend, instead of ending the task.
+      const name = (own && own[1]) || (/"name"\s*:\s*"([\w-]+)"/.exec(raw) || [])[1];
+      if (!name || (known.size && !known.has(name))) continue;
+      calls.push({ name, args: { __invalid: raw.slice(0, 200) } });
+    }
+    if (first === -1) first = m.index;
+  }
+  if (calls.length) return { text: source.slice(0, first).trim(), calls };
+  const single = parseTextToolCall(text, toolNames); // fences, <function=…>, bare JSON lists
+  return { text: single.text, calls: single.call ? [single.call] : [] };
+}
+
 export function parseTextToolCall(text, toolNames) {
   const source = stripThinking(text);
   const known = new Set(toolNames || []);
@@ -470,6 +518,14 @@ export function parseTextToolCall(text, toolNames) {
     const found = brace === -1 ? null : jsonAt(source, brace);
     const call = found && asCall(found.value);
     if (call) return { text: source.slice(0, tag).trim(), call };
+  }
+  // The tool's own name as the tag: <click>{"ref": 12}</click>, or <click>{"name": "click", "arguments": {…}}</click>.
+  for (const m of source.matchAll(/<([a-z_][a-z0-9_]*)>\s*\{/gi)) {
+    if (!known.has(m[1])) continue;
+    const found = jsonAt(source, m.index + m[0].length - 1);
+    if (!found) continue;
+    const call = asCall(found.value) || asCall({ name: m[1], arguments: found.value });
+    if (call && call.name === m[1]) return { text: source.slice(0, m.index).trim(), call };
   }
   // Qwen-coder style: <function=click><parameter=ref>12</parameter></function>
   const fn = /<function=([\w.-]+)>([\s\S]*?)(?:<\/function>|$)/i.exec(source);
@@ -535,8 +591,8 @@ export function toTextProtocol(messages) {
   for (const m of messages) {
     if (m.role === 'user') pushUser(m.text, m.images);
     else if (m.role === 'assistant') {
-      const call = (m.toolCalls || [])[0];
-      const text = [m.text, call ? `<tool_call>${JSON.stringify({ name: call.name, arguments: call.args || {} })}</tool_call>` : ''].filter(Boolean).join('\n');
+      const calls = (m.toolCalls || []).map((call) => `<tool_call>${JSON.stringify({ name: call.name, arguments: call.args || {} })}</tool_call>`);
+      const text = [m.text, ...calls].filter(Boolean).join('\n');
       if (text) out.push({ role: 'assistant', text, toolCalls: [] });
     } else if (m.role === 'tool') pushUser(`<tool_result name="${m.name}">\n${m.text || ''}\n</tool_result>`, m.image ? [m.image] : []);
   }
@@ -546,7 +602,7 @@ export function toTextProtocol(messages) {
 // --------------------------------------------------------------------------- public API
 
 /** One model turn. Returns a neutral assistant message. */
-export async function chat(conn, { system = '', messages, tools = [], signal, onText } = {}) {
+export async function chat(conn, { system = '', messages, tools = [], signal, onText, maxTokens } = {}) {
   if (!conn) throw new ProviderError('No model is connected. Open Settings and add one.');
   if (!conn.model) throw new ProviderError(`The connection "${conn.name}" has no model name. Set one in Settings.`);
   const textMode = conn.toolMode === 'text' && tools.length > 0;
@@ -554,11 +610,11 @@ export async function chat(conn, { system = '', messages, tools = [], signal, on
   const msgs = textMode ? toTextProtocol(messages) : messages;
   const native = textMode ? [] : tools;
   const show = onText ? (text) => onText(visibleText(text)) : undefined;
-  const reply = conn.type === 'anthropic' ? await anthropicChat(conn, sys, msgs, native, signal, show) : await openaiChat(conn, sys, msgs, native, signal, show);
+  const reply = conn.type === 'anthropic' ? await anthropicChat(conn, sys, msgs, native, signal, show, maxTokens) : await openaiChat(conn, sys, msgs, native, signal, show, maxTokens);
   if (textMode) {
-    const parsed = parseTextToolCall(reply.text, tools.map((t) => t.name));
+    const parsed = parseTextToolCalls(reply.text, tools.map((t) => t.name));
     reply.text = parsed.text;
-    reply.toolCalls = parsed.call ? [{ id: callId(), name: parsed.call.name, args: parsed.call.args }] : [];
+    reply.toolCalls = parsed.calls.map((call) => ({ id: callId(), name: call.name, args: call.args }));
     reply.raw = null;
   } else if (tools.length && !reply.toolCalls.length && reply.text) {
     const leaked = recoverLeakedCall(reply.text, tools.map((t) => t.name));

@@ -24,6 +24,7 @@
         <label class="line"><input type="radio" name="mode" value="auto" /> <span><b>Act without asking.</b> Use it on sites and tasks you trust.</span></label>
         <p class="hint" style="margin: 4px 0 12px 24px">In every mode, payments and typing into password, one-time-code or card fields always wait for you.</p>
         <label class="line"><input type="checkbox" id="realInput" /> <span><b>Real mouse and keyboard.</b> Uses Chrome's debugger so clicks, typing and key presses are indistinguishable from yours, and adds hovering. Needed on sites that ignore simulated input. Chrome shows a "started debugging this browser" bar while a task runs. Asks for the debugger permission the first time.</span></label>
+        <label class="line"><input type="checkbox" id="pageContext" /> <span><b>Send the current page with each message.</b> Faster: the model starts acting at once instead of first asking to read the page. Turn it off if you often ask questions that have nothing to do with the page you're on.</span></label>
         <div class="grid" style="margin-top: 10px">
           <label for="maxSteps">Steps per request</label>
           <div class="field"><input id="maxSteps" type="number" min="1" max="200" style="max-width: 100px" /> <span class="hint" style="align-self: center">The agent pauses after this many model turns.</span></div>

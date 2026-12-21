@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "BYOM Browser Agent",
   "description": "A browser agent in your side panel that runs on any AI model you connect: OpenAI-compatible APIs, local models, or your own endpoint.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minimum_chrome_version": "121",
   "permissions": [
     "sidePanel",

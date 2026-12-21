@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Agent, Guard, pruneSnapshots, systemPrompt } from '../src/agent.js';
-import { classifyAction, normalizeArgs, normalizeUrl, parseChord, wrapPage } from '../src/browser.js';
+import { Agent, Guard, HISTORY_BUDGET, pruneSnapshots, systemPrompt, trimHistory } from '../src/agent.js';
+import { classifyAction, normalizeArgs, normalizeUrl, parseChord, samePage, wrapPage } from '../src/browser.js';
 import {
   anthropicStreamCollector,
   chat,
@@ -12,6 +12,7 @@ import {
   openAIStreamCollector,
   parseHeaders,
   parseTextToolCall,
+  parseTextToolCalls,
   recoverLeakedCall,
   toAnthropic,
   toOpenAI,
@@ -295,7 +296,7 @@ test('agent: "allow all" lasts for the task, not for the next one', async () => 
 });
 
 test('agent: unknown tools, bad arguments and tool crashes become error results, not crashes', async () => {
-  const { agent, executed } = harness({ replies: [call(['hack_the_planet'], ['click', { __invalid: '{"ref"' }], ['wait', { boom: true }]), say('Sorry.')] });
+  const { agent, executed } = harness({ replies: [call(['hack_the_planet']), call(['click', { __invalid: '{"ref"' }]), call(['wait', { boom: true }]), say('Sorry.')] });
   assert.deepEqual(await agent.send('x'), { reason: 'done' });
   const results = agent.messages.filter((m) => m.role === 'tool');
   assert.match(results[0].text, /no tool called "hack_the_planet"/);
@@ -331,12 +332,17 @@ test('agent: at the step limit it asks for a final summary with no actions, and 
 
 test('agent: old page snapshots are trimmed for OpenAI-style models but history is untouched for Anthropic', async () => {
   const replies = () => [call(['read_page']), call(['read_page']), call(['read_page']), say('ok')];
+  const small = harness({ replies: replies() });
+  await small.agent.send('x');
+  assert.equal(small.requests[3].messages[2].text, 'read_page done', 'small histories are left alone, so a local model can reuse its cache');
   const a = harness({ replies: replies() });
+  a.agent.browser.execute = async (name) => ({ text: `${name} ` + 'x'.repeat(HISTORY_BUDGET.normal / 2) });
   await a.agent.send('x');
   assert.match(a.requests[3].messages[2].text, /Earlier page snapshot removed/);
   const b = harness({ replies: replies(), connection: claude });
+  b.agent.browser.execute = async (name) => ({ text: `${name} done` + ' '.repeat(HISTORY_BUDGET.normal / 2) });
   await b.agent.send('x');
-  assert.equal(b.requests[3].messages[2].text, 'read_page done');
+  assert.match(b.requests[3].messages[2].text, /^read_page done/);
   assert.strictEqual(b.requests[3].messages, b.agent.messages);
 });
 
@@ -530,4 +536,81 @@ test('local context window: Ollama /api/ps, then num_ctx, then the 4096 default'
   assert.equal(await localContextWindow(conn), 32768);
   serve({});
   assert.equal(await localContextWindow(conn), null);
+});
+
+// --------------------------------------------------------------------------- speed
+
+test('speed: a batch of calls runs in order and stops at the first failure or navigation', async () => {
+  const failed = harness({ replies: [call(['type', { ref: 1, text: 'a', fail: true }], ['type', { ref: 2, text: 'b' }], ['click', { ref: 3 }]), say('ok')] });
+  await failed.agent.send('x');
+  assert.deepEqual(failed.executed.map((e) => e[0]), ['type']);
+  const results = failed.agent.messages.filter((m) => m.role === 'tool');
+  assert.equal(results.length, 3, 'every call still gets a result');
+  assert.match(results[1].text, /Not run: the action before it failed/);
+  const moved = harness({ effects: { click: 'navigated' }, replies: [call(['click', { ref: 1 }], ['type', { ref: 2, text: 'b' }]), say('ok')] });
+  await moved.agent.send('x');
+  assert.deepEqual(moved.executed.map((e) => e[0]), ['click']);
+  assert.match(moved.agent.messages.filter((m) => m.role === 'tool')[1].text, /opened a different page/);
+});
+
+test('speed: the page attached to a message or a navigation is trimmed like a read_page, keeping the rest', () => {
+  const user = { role: 'user', text: 'Book it' + '<ctx>' + 'PAGE', snapshotAt: 'Book it<ctx>'.length };
+  const nav = { role: 'tool', name: 'click', toolCallId: 'c', text: 'Clicked.' + 'PAGE2', snapshotAt: 'Clicked.'.length };
+  const read = { role: 'tool', name: 'read_page', toolCallId: 'r', text: 'PAGE3' };
+  const pruned = pruneSnapshots([user, nav, read], 1);
+  assert.match(pruned[0].text, /^Book it<ctx>\n\[Earlier page snapshot removed/);
+  assert.match(pruned[1].text, /^Clicked\.\n\[Earlier page snapshot removed/);
+  assert.equal(pruned[2].text, 'PAGE3');
+  assert.deepEqual(trimHistory([user, nav, read]).map((m) => m.text), [user.text, nav.text, read.text], 'under budget: untouched');
+});
+
+test('speed: the page the user is on is sent with their message', async () => {
+  const { agent } = harness({ replies: [say('ok')] });
+  agent.browser.context = async () => ({ text: '\n<ctx>\nPAGE', snapshotAt: 6 });
+  await agent.send('hi');
+  assert.equal(agent.messages[0].text, 'hi\n<ctx>\nPAGE');
+  assert.equal(agent.messages[0].snapshotAt, 8);
+});
+
+test('speed: a local model is warmed with the exact system prompt and tools, once', async () => {
+  const local = { ...openai, id: 'local', baseUrl: 'http://localhost:11434/v1' };
+  const w = harness({ replies: [say('OK'), say('OK')], connection: local });
+  assert.equal(await w.agent.warm(), true);
+  assert.equal(await w.agent.warm(), false, 'already warm');
+  assert.equal(w.requests.length, 1);
+  assert.equal(w.requests[0].maxTokens, 1);
+  assert.equal(w.requests[0].system, systemPrompt({ customInstructions: '' }));
+  assert.deepEqual(w.requests[0].tools.map((t) => t.name), toolsFor(local, {}).map((t) => t.name));
+  const cloud = harness({ replies: [say('OK')], connection: { ...openai, baseUrl: 'https://api.openai.com/v1' } });
+  assert.equal(await cloud.agent.warm(), false, 'never for hosted APIs, where it would cost money');
+  assert.equal(cloud.requests.length, 0);
+});
+
+test('speed: text-mode models may batch several tool calls, and batches replay faithfully', async () => {
+  const names = ['type', 'click'];
+  const reply = 'Filling.\n<tool_call>{"name":"type","arguments":{"ref":1,"text":"Ada"}}</tool_call>\n<tool_call>{"name":"click","arguments":{"ref":2}}</tool_call>';
+  assert.deepEqual(parseTextToolCalls(reply, names), { text: 'Filling.', calls: [{ name: 'type', args: { ref: 1, text: 'Ada' } }, { name: 'click', args: { ref: 2 } }] });
+  assert.deepEqual(parseTextToolCalls('No tools needed.', names), { text: 'No tools needed.', calls: [] });
+  // A small model that used the tool name as the tag.
+  assert.deepEqual(parseTextToolCalls('<type>{"name": "type", "arguments": {"ref": 1, "text": "A"}}</type> <click>{"ref": 2}</click>', names).calls, [{ name: 'type', args: { ref: 1, text: 'A' } }, { name: 'click', args: { ref: 2 } }]);
+  assert.equal(parseTextToolCall('Use <b>{bold}</b> here.', names).call, null);
+  // A list written as a string with unescaped quotes is repaired; a call that cannot be read is flagged, not dropped.
+  const quoted = '<tool_call>{"name":"type","arguments":{"fields":"[{"ref":1,"value":"Ada"}]"}}</tool_call> <tool_call>{"name":"click","arguments":{"ref":"6"}}</tool_call>';
+  assert.deepEqual(parseTextToolCalls(quoted, names).calls, [{ name: 'type', args: { fields: [{ ref: 1, value: 'Ada' }] } }, { name: 'click', args: { ref: '6' } }]);
+  const broken = parseTextToolCalls('<tool_call>{"name":"click","arguments":{"ref": 1,,}}</tool_call>', names).calls;
+  assert.equal(broken[0].name, 'click');
+  assert.ok(broken[0].args.__invalid);
+  const replay = toTextProtocol([{ role: 'user', text: 'x' }, { role: 'assistant', text: '', toolCalls: [{ id: 'a', name: 'type', args: { ref: 1 } }, { id: 'b', name: 'click', args: { ref: 2 } }] }]);
+  assert.equal(replay[1].text.match(/<tool_call>/g).length, 2);
+});
+
+test('speed: fill_form arguments are accepted in the shapes models send', () => {
+  assert.deepEqual(normalizeArgs('fill_form', { fields: [{ ref: '[3]', value: 'Ada' }, { element: 4, text: 40 }, { ref: 5, value: true }] }).fields, [{ ref: 3, value: 'Ada' }, { ref: 4, value: '40' }, { ref: 5, value: 'true' }]);
+  assert.deepEqual(normalizeArgs('fill_form', { fields: { 3: 'Ada', '[4]': 'ada@example.com' } }).fields, [{ ref: 3, value: 'Ada' }, { ref: 4, value: 'ada@example.com' }]);
+  assert.deepEqual(normalizeArgs('fill_form', { fields: '[{"ref": 7, "value": "x"}]' }).fields, [{ ref: 7, value: 'x' }]);
+  assert.deepEqual(normalizeArgs('fill_form', {}).fields, []);
+  assert.deepEqual(normalizeArgs('fill_form', { fields: '[[12, "Ada"], [13, "40"]]' }).fields, [{ ref: 12, value: 'Ada' }, { ref: 13, value: '40' }]);
+  assert.ok(MUTATING.has('fill_form'));
+  assert.ok(samePage('https://a.com/x/#top', 'https://a.com/x'));
+  assert.ok(!samePage('https://a.com/x?q=1', 'https://a.com/x'));
 });
